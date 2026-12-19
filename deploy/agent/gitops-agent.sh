@@ -130,7 +130,7 @@ print(items[0]["number"], items[0]["html_url"]) if items else print("")' <<<"$bo
     || { warn "unexpected answer from GitHub"; return 0; }
 
   now="$(date +%s)"
-  read -r prev_number prev_time < "$seen" 2>/dev/null || true
+  [[ -f "$seen" ]] && read -r prev_number prev_time < "$seen"
   if [[ -n "$issue" ]]; then
     read -r number url <<<"$issue"
     if [[ "$number" != "${prev_number:-}" ]] || (( now - ${prev_time:-0} >= SCAN_REMIND_HOURS * 3600 )); then
