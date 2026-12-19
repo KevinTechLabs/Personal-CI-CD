@@ -3,6 +3,29 @@
 What changed, and why. Newest first. Deploys are `main` merges; each one
 flows through staging and, after approval, production on kevin-ai.
 
+
+## 🔔 2026-12-19: Security fixes, and scan failures now alert
+
+The scheduled scan had been failing since late October and nobody saw it:
+its only output was a GitHub issue. `opentelemetry-api` 1.45.0 (pulled in by
+FastAPI) had CVE-2026-114603, and the deployed images, unchanged for two
+months, had picked up new OS-package CVEs.
+
+- **#46** `uv lock --upgrade`: `opentelemetry-api` 1.46.2 and ~40 other
+  patch/minor updates (FastAPI 0.168, SQLAlchemy 2.1.10, uvicorn 0.58). The
+  rebuild also refreshed the images' OS packages. Scan #24 green; issue closed.
+- Every Dependabot PR since mid-November had failed in ~30 s, most likely on
+  the same audit (their branches carried the vulnerable lockfile), so updates
+  piled up unmerged. Rebased onto the fixed `main`. Postgres 19 and Python
+  3.15 ignored: major upgrades that need a plan (a PG data-directory upgrade;
+  the 3.14 pins in CI and `pyproject.toml`).
+- **This PR**: the GitOps agent checks hourly for the scan's open issue and
+  raises it in Sentinel (high, so Discord too), reminding daily until it
+  closes. GitHub can't push into the home network, so kevin-ai pulls, the
+  same way it pulls releases. 9 new agent checks (83 total).
+- Commits now use the GitHub no-reply address (`git config user.email`); a
+  repo-level setting had been overriding the global one.
+
 ## 🛡️ 2026-10-06: OpenSSF Scorecard improvements
 
 Scorecard went from **5.7 to 6.9**/10 in two PRs:

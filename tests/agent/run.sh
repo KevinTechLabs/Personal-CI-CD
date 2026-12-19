@@ -73,6 +73,17 @@ if [[ "$url" == https://hc.test/* ]]; then   # off-box heartbeat
   [[ -f "$MOCK/heartbeat-down" ]] && exit 7
   echo "$url" >> "$MOCK/heartbeat.log"; exit 0
 fi
+if [[ "$url" == https://api.github.test/* ]]; then   # GitHub issues API
+  [[ -f "$MOCK/github-down" ]] && exit 22
+  echo "$url" >> "$MOCK/github.log"
+  if [[ -f "$MOCK/scan-issue" ]]; then
+    n="$(cat "$MOCK/scan-issue")"
+    printf '[{"number":%s,"html_url":"https://github.com/test/repo/issues/%s"}]' "$n" "$n"
+  else
+    printf '[]'
+  fi
+  exit 0
+fi
 if [[ "$url" == http://sentinel.test/* ]]; then   # record what the agent sends to Sentinel
   [[ -f "$MOCK/sentinel-down" ]] && exit 7
   echo "$*" >> "$MOCK/sentinel-args.log"
@@ -143,6 +154,9 @@ BACKUP_KEEP=3
 SENTINEL_KEY_FILE=$WORK/sentinel_key
 HEARTBEAT_URL=https://hc.test/ping/abc
 PROC_STAT=$WORK/proc-stat
+GITHUB_API=https://api.github.test
+SCAN_ISSUE_REPO=test/repo
+SCAN_CHECK_MINUTES=0
 EOF
 echo "btime 1000" > "$WORK/proc-stat"   # booted long ago
 echo "s3cret-ingest-key-abcdef" > "$WORK/sentinel_key"
@@ -373,5 +387,33 @@ before="$(downs)"
 echo $(( $(date +%s) - 120 )) > "$STATE/last-alive"           # 2 min: a normal long run
 agent
 check "short gaps are not downtime" "$(downs)" "$before"
+
+# --- security scan issue on GitHub -> Sentinel --------------------------------
+scans() { sentinel 'sum(1 for e in E if e.get("key","").startswith("scan-issue:") and e["level"]=="high")'; }
+agent
+check "no scan alert while the scan passes" "$(scans)" 0
+echo 7 > "$MOCK/scan-issue"
+agent
+check "open scan issue raised as a high alert" "$(scans)" 1
+check "...naming the issue" \
+  "$(sentinel '[e["text"] for e in E if e.get("key")=="scan-issue:7"][-1].endswith("/issues/7")')" True
+agent
+check "same open issue isn't re-alerted every run" "$(scans)" 1
+echo "7 $(( $(date +%s) - 25 * 3600 ))" > "$STATE/scan-issue"
+agent
+check "still open after a day: reminder" "$(scans)" 2
+touch "$MOCK/github-down"
+hb_rc=0
+PATH="$BIN:$PATH" GITOPS_AGENT_CONFIG="$WORK/agent.env" "$ROOT/deploy/agent/gitops-agent.sh" >> "$WORK/agent.log" 2>&1 || hb_rc=$?
+check "GitHub unreachable doesn't fail the run" "$hb_rc" 0
+rm -f "$MOCK/github-down" "$MOCK/scan-issue"
+agent
+check "closed issue sends an all-clear" \
+  "$(sentinel 'sum(1 for e in E if e.get("key")=="scan-issue:7" and e["level"]=="info")')" 1
+check "...and forgets the issue" "$([[ -f "$STATE/scan-issue" ]] && echo kept || echo cleared)" cleared
+echo 'SCAN_CHECK_MINUTES=60' >> "$WORK/agent.env"
+before="$(wc -l < "$MOCK/github.log")"
+agent
+check "GitHub is asked at most once an hour" "$(( $(wc -l < "$MOCK/github.log") - before ))" 0
 
 echo "all $PASS agent scenario checks passed"
