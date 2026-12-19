@@ -277,6 +277,12 @@ Run workflow*). If it finds a problem it opens one issue labeled
 Usual fix: merge the Dependabot PR for the flagged package (or bump it
 yourself, `uv lock`, push) and let it flow through staging → production.
 
+You don't need to watch GitHub for this: once an hour the GitOps agent
+checks for the open tracking issue and raises it in Sentinel as a **high**
+alert ("Security scan failing: GitHub issue #N", so it also reaches
+Discord), again every 24 h while it stays open, and posts an all-clear when
+the issue closes. (Added after a scan failed unnoticed for two months.)
+
 Each image scan has a 20-minute limit and pulls Trivy's database from
 mirrors first. A scan that is cancelled or times out counts as a failure and
 opens the issue too ("scan did not finish"): a scan that never finished

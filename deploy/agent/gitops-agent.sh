@@ -60,6 +60,12 @@ BACKUP_EVERY_HOURS="${BACKUP_EVERY_HOURS:-24}"
 HEARTBEAT_URL="${HEARTBEAT_URL:-}"
 DOWNTIME_ALERT_MINUTES="${DOWNTIME_ALERT_MINUTES:-5}"
 PROC_STAT="${PROC_STAT:-/proc/stat}"
+# The scheduled security scan runs on GitHub, which can't reach Sentinel on
+# the home network; so the agent looks for the scan's open tracking issue.
+SCAN_ISSUE_REPO="${SCAN_ISSUE_REPO:-}"      # owner/repo; empty = derive from REPO_URL
+SCAN_CHECK_MINUTES="${SCAN_CHECK_MINUTES:-60}"
+SCAN_REMIND_HOURS="${SCAN_REMIND_HOURS:-24}"
+GITHUB_API="${GITHUB_API:-https://api.github.com}"
 
 REPO_DIR="$STATE_DIR/repo"
 VERIFIED_DIGESTS="$STATE_DIR/verified-digests"
@@ -95,6 +101,51 @@ heartbeat() {
   # or not), so a crashed or hung agent also stops the pings. Optional.
   [[ -n "$HEARTBEAT_URL" ]] || return 0
   curl -fsS -m 10 --retry 2 -o /dev/null "$HEARTBEAT_URL" || warn "could not reach heartbeat URL"
+}
+
+check_scan_issue() {
+  # Pull, don't push: GitHub Actions can't reach Sentinel inside the home
+  # network, so once an hour the agent asks GitHub (anonymously; the repo is
+  # public) whether the scheduled security scan has an open tracking issue.
+  # An open issue is raised in Sentinel as a high alert (so it reaches
+  # Discord), repeated every SCAN_REMIND_HOURS while it stays open; when the
+  # issue closes, Sentinel's feed gets an all-clear.
+  local repo="$SCAN_ISSUE_REPO" stamp="$STATE_DIR/scan-checked" seen="$STATE_DIR/scan-issue"
+  if [[ -z "$repo" && "$REPO_URL" =~ github\.com[:/]([^/]+/[^/]+)$ ]]; then
+    repo="${BASH_REMATCH[1]%.git}"
+  fi
+  [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+  if [[ -f "$stamp" ]] && (( $(date +%s) - $(stat -c %Y "$stamp") < SCAN_CHECK_MINUTES * 60 )); then
+    return 0
+  fi
+
+  local body issue number url now prev_number prev_time
+  body="$(curl -fsS -m 10 -H 'Accept: application/vnd.github+json' \
+    "$GITHUB_API/repos/$repo/issues?labels=security-scan&state=open&per_page=1")" \
+    || { warn "could not check the security-scan issue on GitHub"; return 0; }
+  touch "$stamp"
+  issue="$(python3 -c 'import json, sys
+items = [i for i in json.load(sys.stdin) if "pull_request" not in i]
+print(items[0]["number"], items[0]["html_url"]) if items else print("")' <<<"$body")" \
+    || { warn "unexpected answer from GitHub"; return 0; }
+
+  now="$(date +%s)"
+  read -r prev_number prev_time < "$seen" 2>/dev/null || true
+  if [[ -n "$issue" ]]; then
+    read -r number url <<<"$issue"
+    if [[ "$number" != "${prev_number:-}" ]] || (( now - ${prev_time:-0} >= SCAN_REMIND_HOURS * 3600 )); then
+      log "security scan issue #$number is open: $url"
+      notify high "Security scan failing: GitHub issue #$number" \
+        "The scheduled security scan found a known vulnerability in a deployed image or the lockfile, an image whose signature no longer verifies, or a scan that didn't finish. Details: $url" \
+        "scan-issue:$number" T1195.002 "Initial Access"
+      ((NOTIFY_FAILED)) || echo "$number $now" > "$seen"
+    fi
+  elif [[ -n "${prev_number:-}" ]]; then
+    log "security scan issue #$prev_number closed"
+    notify info "Security scan passing again (issue #$prev_number closed)" \
+      "The scheduled security scan passed and closed its tracking issue." "scan-issue:$prev_number"
+    ((NOTIFY_FAILED)) || rm -f "$seen"
+  fi
 }
 
 check_downtime() {
@@ -657,6 +708,7 @@ main() {
   fi
 
   check_downtime || warn "downtime check failed"
+  check_scan_issue || warn "security scan check failed"
 
   docker network inspect observability >/dev/null 2>&1 || docker network create observability >/dev/null
 
